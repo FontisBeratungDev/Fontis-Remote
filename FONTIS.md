@@ -1,6 +1,6 @@
 # Fontis Remote
 
-Fork de [RustDesk](https://github.com/rustdesk/rustdesk) **1.5.3** con la marca
+Fork de [RustDesk](https://github.com/rustdesk/rustdesk) **1.5.5** con la marca
 Fontis y el servidor propio embebido. Este repositorio es autocontenido: incluye
 la configuración de branding y el script que la aplica.
 
@@ -39,7 +39,9 @@ SmartScreen y macOS Gatekeeper mostrarán aviso de editor desconocido.
    `res/*.desktop` (Linux).
 3. Iconos y logo de cabecera (`flutter/assets/logo.png`, `res/*`, ICO/ICNS).
 4. CI: cron nocturno y publicación F-Droid desactivados (solo builds manuales o
-   por tag). Backport de upstream: `setuptools_scm<10` para AppImage.
+   por tag). Backports de upstream: `setuptools_scm<10` para AppImage y, desde
+   1.5.5, `unzip` en Windows y macOS sin `brew install llvm` (cambios en las
+   imágenes de los runners).
 5. Empaquetado Windows: metadatos del exe portable (`libs/portable/Cargo.toml`)
    y MSI con nombre/fabricante propios (el job renombra el exe del dist a
    "Fontis Remote.exe" y llama a `preprocess.py --app-name`; `preprocess.py`

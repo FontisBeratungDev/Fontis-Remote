@@ -60,6 +60,7 @@ flutter/web/
 /third_party/libdrmtap/
 # Local git worktrees
 .worktrees/
+flutter/*.sh
 
 # Fontis: el `*png` de arriba ignora cualquier PNG nuevo; los assets de
 # marca deben versionarse para que el fork sea autocontenido y los builds

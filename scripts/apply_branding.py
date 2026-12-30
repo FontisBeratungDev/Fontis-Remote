@@ -420,7 +420,8 @@ def patch_remove_armv7_sciter(env: dict) -> None:
         "            }"
     )
     text = FLUTTER_BUILD_YML.read_text(encoding="utf-8")
-    if "armv7-unknown-linux-gnueabihf" not in text:
+    # La línea de la matriz, no solo el target: desde 1.5.5 también sale en una tabla de hashes.
+    if "target: armv7-unknown-linux-gnueabihf," not in text:
         applied.append("CI: armv7-sciter ya quitado  (ya aplicado)")
         return
     if armv7_block not in text:
@@ -547,6 +548,47 @@ def patch_ci_sciter_toolchain(env: dict) -> None:
     )
     patch(FLUTTER_BUILD_YML, re.escape(old), new,
           "CI: toolchain sciter i686 con --force-non-host")
+
+
+def patch_ci_runner_images(env: dict) -> None:
+    """Backports upstream posteriores a 1.5.5: cambios en las imágenes de los runners.
+
+    - Windows: la imagen ya no trae `unzip`; flutter-action deja un SDK vacío
+      (rustdesk#17560) y el job sciter i686 falla tras compilar.
+    - macOS Intel: Homebrew ya no publica binarios para Intel, así que
+      `brew install llvm` compila LLVM y agota las 6 h del job (rustdesk#17569).
+    """
+    for old, new, desc in (
+        (
+            "          version: ${{ env.LLVM_VERSION }}\n\n"
+            "      - name: Install flutter\n",
+            "          version: ${{ env.LLVM_VERSION }}\n\n"
+            "      - name: Ensure unzip is available for Flutter\n"
+            "        shell: bash\n"
+            "        run: |\n"
+            "          if ! command -v unzip >/dev/null; then\n"
+            "            choco install unzip --yes --no-progress\n"
+            "            echo \"C:/ProgramData/chocolatey/bin\" >> \"$GITHUB_PATH\"\n"
+            "          fi\n\n"
+            "      - name: Install flutter\n",
+            "CI: unzip para flutter-action en Windows",
+        ),
+        (
+            "          unzip usbmmidd_v2.zip\n",
+            "          pwsh -NoProfile -NonInteractive -Command "
+            "'Expand-Archive usbmmidd_v2.zip -DestinationPath .'\n",
+            "CI: Expand-Archive en el job sciter i686",
+        ),
+        (
+            "          brew install llvm create-dmg\n",
+            "          brew install create-dmg\n",
+            "CI: macOS sin `brew install llvm`",
+        ),
+    ):
+        if new in FLUTTER_BUILD_YML.read_text(encoding="utf-8"):
+            applied.append(f"{desc}  (ya aplicado)")
+            continue
+        patch(FLUTTER_BUILD_YML, re.escape(old), new, desc)
 
 
 def patch_macos_bundle(env: dict) -> None:
@@ -1139,6 +1181,7 @@ def main() -> None:
     patch_ci_triggers(env)
     patch_ci_resilience(env)
     patch_ci_sciter_toolchain(env)
+    patch_ci_runner_images(env)
     patch_macos_bundle(env)
     patch_macos_java_focus(env)
     patch_macos_service_quoting(env)

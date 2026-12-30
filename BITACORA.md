@@ -17,8 +17,8 @@ Eso vive en el gestor de contraseñas del equipo y en el servidor.
 | Qué | Dónde |
 |---|---|
 | Repo (fork de RustDesk con marca) | https://github.com/FontisBeratungDev/Fontis-Remote (remote `fontis`, rama `main`) |
-| Base upstream actual | RustDesk **1.5.3** (`Cargo.toml`, desde 2026-11-18; antes 1.5.0) |
-| Release en distribución | flota en **`1.4.9-3`**; **`1.5.0-1`** publicado 2026-10-11 (piloto en el Mac de Basel); **`1.5.3-1`** tag del 2026-11-18 (piloto pendiente; Windows solo MSI) |
+| Base upstream actual | RustDesk **1.5.5** (`Cargo.toml`, desde 2026-12-29; antes 1.5.3) |
+| Release en distribución | flota en **`1.4.9-3`**; **`1.5.0-1`** publicado 2026-10-11 (piloto en el Mac de Basel); **`1.5.3-1`** publicado 2026-11-18 (piloto pendiente; Windows solo MSI); **`1.5.5-1`** build y piloto pendientes |
 | Configuración de marca | `branding/branding.env` (nombre, empresa, servidor, clave pública, API) |
 | Script que aplica la marca | `scripts/apply_branding.py` (idempotente; falla en voz alta si upstream cambió un ancla) |
 | Documentación del fork | `FONTIS.md` (cómo generar instaladores, cambios vs upstream, actualizar versión) |
@@ -55,7 +55,8 @@ Para el servidor hace falta la llave SSH del equipo (no está en el repo).
 | **1.4.9-3** | 2026-08-28 | `input-source = Input source 2` por defecto (teclado en Abacus al cambiar de app) | **vigente** |
 | 1.4.9-4 | 2026-10-11 | `focus_fix` macOS lado controlado: foco Java al volver desde otra app (Abacus). Opción `enable-macos-focus-fix` | build OK (21/24, 23 assets, ambos dmg; solo falla i686 no usado); por probar en el Mac de Basel |
 | 1.5.0-1 | 2026-10-11 | Rebase a upstream 1.5.0 (WebRTC, whitelist de IDs, fixes macOS teclado). Todos los parches reaplicados; fixes CI: bits +x y MSI template | **build OK 25/26 (web skipped), 27 assets**; piloto pendiente |
-| 1.5.3-1 | 2026-11-18 | Rebase a upstream 1.5.3 (actualizador verificado nuevo, atajos de teclado, Flutter 3.44.9 en macOS arm64). 57/57 parches limpios. Nuevos: `allow-auto-update=N` forzado y comillas en `install/uninstall.scpt` de macOS | tag empujado; build y piloto pendientes (Windows: probar solo el MSI) |
+| 1.5.3-1 | 2026-11-18 | Rebase a upstream 1.5.3 (actualizador verificado nuevo, atajos de teclado, Flutter 3.44.9 en macOS arm64). 57/57 parches limpios. Nuevos: `allow-auto-update=N` forzado y comillas en `install/uninstall.scpt` de macOS | **build OK, 27 assets**; piloto pendiente (Windows: probar solo el MSI) |
+| 1.5.5-1 | 2026-12-29 | Rebase a upstream 1.5.5 (incluye 1.5.4): autenticación IPC más estricta en macOS/Linux, ver cámara remota en macOS, modo de teclado en ajustes de pantalla, captura DRM en Linux (apagada por defecto), rustls 0.23.46. Todos los parches limpios. Nuevo: backports de CI por cambios en los runners | build y piloto pendientes (Windows: probar solo el MSI) |
 
 Nota: "Acerca de" muestra `1.4.9` en los tres tags 1.4.9-N. El sufijo no llega al binario.
 Para saber qué build tiene un usuario: menú teclado de la sesión → si "Input source 2" está
@@ -96,7 +97,10 @@ Detalle en `FONTIS.md` → "Actualizar a una nueva versión". Resumen:
 5. **Restaurar bits de ejecución** (robocopy/Windows los pierde en scripts nuevos): comparar
    `git -C <clon> ls-files -s | awk '$1=="100755"'` con el fork y aplicar `git update-index --chmod=+x <archivo>`.
    Síntoma si se olvida: AppImage falla con `Permission denied` / exit 126.
-6. Push `main` + tag `X.Y.Z-1`.
+6. **Ficheros que `.gitignore` oculta:** upstream versiona con `git add -f` ficheros que su propio `.gitignore` ignora (`*svg`, `*png`, `flutter/*.sh`…), y `git add -A` se salta los nuevos sin avisar.
+   Listarlos con `git -C <clon> ls-files -ci --exclude-standard` y añadir con `git add -f` los que falten en el fork.
+7. **CI:** comparar `.github/workflows/flutter-build.yml` de la etiqueta con el de `master` de upstream. Las imágenes de los runners cambian y una etiqueta de hace semanas puede no compilar ya; portar solo esos arreglos (`patch_ci_runner_images`).
+8. Push `main` + tag `X.Y.Z-1`.
 
 ### 3.4 Leer logs de CI sin `gh`
 
@@ -313,3 +317,10 @@ AXRaise y frontmost sobre el módulo bloqueado: pendiente de confirmación expl�
 - **2026-10-11 (noche, 5)** — Build 1.5.0-1 (re-tag sobre 9a1e90f) verde: 25/26 jobs, 27 assets (Windows x64/ARM64 exe+msi, macOS Intel+Apple Silicon, Linux deb/rpm/AppImage/flatpak). Clon temporal borrado.
 - **2026-11-18** — Actualización a RustDesk 1.5.3 desde macOS (rsync en vez de robocopy). Antes, comprobación de que no se pierde nada: upstream 1.5.0 + overlay + `apply_branding.py` reproduce `main` byte a byte salvo 13 iconos (mismos píxeles, otra codificación de Pillow), así que no había cambios a mano fuera del script. Sobre 1.5.3 entran los 57 parches sin avisos; se conservan los iconos del fork byte a byte; bits +x iguales a upstream (`src/lang/sl.rs` pasa a 644 por upstream). Revisado a mano lo nuevo de 1.5.3 que toca al fork: el actualizador nuevo (`updater.rs`, `verified_update`) se salta los clientes con nombre propio (`is_custom_client`: nombre distinto de "RustDesk"), igual que en 1.5.0; `api_server_warning.dart` solo avisa con `http://` (el nuestro es https); `copy_exe_cmd`/`rename_exe_cmd` idénticos y el parche cae en `install_me`; ganchos de `focus_fix` en su sitio y dependencias (`cocoa`, `objc`, `core-graphics`) presentes; pasos nuevos del CI Windows usan `rustdesk.exe` antes del renombrado; `publish-signed-update-metadata` solo corre en `rustdesk/rustdesk`. Riesgo heredado (ya en 1.5.0): en Windows instalado sigue visible la casilla "Auto update"; si alguien la marca, descargaría RustDesk de stock. Arreglado en el mismo release: `patch_server_lock` fuerza siempre `allow-auto-update=N` en `OVERWRITE_SETTINGS` (lo lee `Config::get_option`, el mismo que consulta el actualizador). También `patch_macos_service_quoting`: comillas (`quoted form of`) en las rutas y etiquetas de `install.scpt` y `uninstall.scpt`, que `correct_app_name()` convierte en `com.carriez.Fontis Remote_service`. Verificado en macOS: los dos compilan con `osacompile` y el comando generado (cambiando `do shell script` por `return sh`) pasa `sh -n` con las rutas entre comillas; el script es idempotente (segunda pasada sin cambios). Hallazgo: desde 1.5.0 Windows rechaza nombres con espacio en `run_cmds` (ver §6); se publica igual porque la flota instala por MSI.
 - **2026-10-12** — 1.5.0-1 instalado en el Mac de Basel: no arrancaba; causa = firma/permisos de build sin certificado. Resuelto con el procedimiento de §4. Detectados además fallos latentes desde 1.4.8-4: rutas con espacio sin comillas en los scripts del servicio macOS (`daemon.plist` con `/bin/sh -c`, `install/update/uninstall.scpt`) → el servicio root no arranca. Propuesto 1.5.0-2 con el arreglo. Pendiente: prueba de Abacus con la contable sobre 1.5.0-1.
+- **2026-12-29** — Actualización a RustDesk 1.5.5 desde macOS. Comprobado antes que upstream 1.5.3 + `apply_branding.py` reproduce `main` salvo los 13 iconos de siempre: no había cambios a mano. Todos los parches entran sin tocar anclas; iconos conservados byte a byte; bits +x iguales a upstream. Revisado lo nuevo de 1.5.4 y 1.5.5 que toca al fork:
+  - **IPC en macOS/Linux** (#17235): compara UID y ejecutable. En macOS usa `get_app_name()`, que coincide con el ejecutable del bundle ("Fontis Remote").
+  - **Windows:** el aviso nuevo de "servicio no instalado" busca el servicio por nombre de app, el mismo que registra el MSI. `validate_install_app_name` sigue rechazando el espacio (ver §6): sin cambios, solo MSI. El MSI admite `FIREWALLRULES=0` para no crear reglas de firewall.
+  - **Teclado:** el modo por defecto pasa a guardarse como "map" explícito; las sesiones con un modo ya guardado lo conservan.
+  - **CI:** la etiqueta 1.5.5 ya no compila tal cual en los runners actuales: Windows perdió `unzip` (#17560) y `brew install llvm` agota las 6 h en macOS Intel (#17569). Portados como `patch_ci_runner_images`; el nightly de upstream del 2026-12-30 (UTC) compila con esos mismos cambios, salvo un fallo de su firma en Windows ARM64. Job nuevo `riscv64`: no se usa.
+  - Corregida la idempotencia de `patch_remove_armv7_sciter`: 1.5.5 cita el target armv7 también en una tabla de hashes.
+  - Verificado en local: YAML de los workflows, plists, los tres `.scpt` con `osacompile` y segunda pasada del script sin cambios. Sin compilar: no hay toolchain Rust en el equipo.
