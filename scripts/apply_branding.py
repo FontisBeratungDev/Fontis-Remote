@@ -47,6 +47,9 @@ FLUTTER_BUILD_YML = SRC / ".github" / "workflows" / "flutter-build.yml"
 WINDOWS_RS = SRC / "src" / "platform" / "windows.rs"
 LINUX_RS = SRC / "src" / "platform" / "linux.rs"
 MACOS_RS = SRC / "src" / "platform" / "macos.rs"
+PLATFORM_MOD_RS = SRC / "src" / "platform" / "mod.rs"
+CONNECTION_RS = SRC / "src" / "server" / "connection.rs"
+LANG_DIR = SRC / "src" / "lang"
 INPUT_SERVICE_RS = SRC / "src" / "server" / "input_service.rs"
 LINUX_SERVICE = SRC / "res" / "rustdesk.service"
 MACOS_XCCONFIG = SRC / "flutter" / "macos" / "Runner" / "Configs" / "AppInfo.xcconfig"
@@ -380,7 +383,7 @@ def patch_windows_install_rename(env: dict) -> None:
     Se inserta {rename_exe} tras {copy_exe}, igual que el path del MSI.
     """
     text = WINDOWS_RS.read_text(encoding="utf-8")
-    if "{copy_exe}\n{rename_exe}\nreg add {subkey} /f" in text:
+    if "{copy_exe}\n{rename_exe}\nreg add " in text:
         applied.append("Windows install_me: rename del exe  (ya aplicado)")
         return
     patch(
@@ -398,6 +401,185 @@ def patch_windows_install_rename(env: dict) -> None:
         "        import_config = get_import_config(&exe),",
         "Windows install_me: arg rename_exe",
     )
+
+
+def patch_windows_app_name_space(env: dict) -> None:
+    """Permite instalar y desinstalar desde el .exe con un APP_NAME con espacio.
+
+    Desde 1.5.0 upstream rechaza el espacio porque sus scripts usan el nombre sin
+    comillas en `sc`, `taskkill` y `reg`. Se ponen las comillas y se admite el
+    espacio, solo en Windows. Los recuentos son exactos a propósito: si upstream
+    añade un comando sin comillas, el parche falla y hay que revisarlo.
+    """
+    if "(cfg!(windows) && byte == b' ')" in PLATFORM_MOD_RS.read_text(encoding="utf-8"):
+        applied.append("Windows: nombre con espacio en el instalador .exe  (ya aplicado)")
+        return
+    q = r'\\"'
+    for pattern, new, count, desc in (
+        (r"taskkill /F /IM \{app_name\}\.exe\{filter\}",
+         f"taskkill /F /IM {q}{{app_name}}.exe{q}{{filter}}", 4, "taskkill"),
+        (r"sc (stop|delete|create|start) \{app_name\}",
+         rf"sc \1 {q}{{app_name}}{q}", 11, "sc"),
+        (r'format!\("sc start \{\}", &app_name\)',
+         f'format!("sc start {q}{{}}{q}", &app_name)', 1, "sc start tras actualizar"),
+        (r"reg (add|delete) \{subkey\}",
+         rf"reg \1 {q}{{subkey}}{q}", 22, "reg {subkey}"),
+        (r'"reg add \{\} /f /v', f'"reg add {q}{{}}{q} /f /v', 2, "reg {}"),
+        (r"reg (add|delete) (HKEY_CLASSES_ROOT\\\\\.?\{ext\}[^ ]*)",
+         rf"reg \1 {q}\2{q}", 20, "reg HKEY_CLASSES_ROOT"),
+    ):
+        patch(WINDOWS_RS, pattern, new, f"Windows: comillas en {desc}", count)
+    patch(
+        PLATFORM_MOD_RS,
+        re.escape(
+            "        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')\n"
+        ),
+        "        || app_name.ends_with(' ')\n"
+        "        || !bytes.all(|byte| {\n"
+        "            byte.is_ascii_alphanumeric()\n"
+        "                || byte == b'-'\n"
+        "                || byte == b'_'\n"
+        "                || (cfg!(windows) && byte == b' ')\n"
+        "        })\n",
+        "Windows: admitir el espacio en el nombre",
+    )
+    patch(
+        PLATFORM_MOD_RS,
+        re.escape('["", "Rust.Desk", "Rust Desk", "RüstDesk", "RustDesk;touch"]'),
+        '["", "Rust.Desk", " RustDesk", "RustDesk ", "RüstDesk", "RustDesk;touch"]',
+        "Windows: test del nombre (1/2)",
+    )
+    patch(
+        PLATFORM_MOD_RS,
+        re.escape('        assert!(validate_install_app_name("-RustDesk").is_err());\n'),
+        '        assert!(validate_install_app_name("-RustDesk").is_err());\n\n'
+        '        assert_eq!(validate_install_app_name("Rust Desk").is_ok(), cfg!(windows));\n',
+        "Windows: test del nombre (2/2)",
+    )
+
+
+JOINED_TITLE = "Another user connected to this device"
+JOINED_LANGS = {
+    "es": "Otra persona se ha conectado a este equipo",
+    "de": "Eine weitere Person hat sich mit diesem Gerät verbunden",
+}
+JOINED_FN = '''
+/// Warns the other users connected to this device, once each, that `joined` is connecting.
+fn announce_to_other_users(joined: &SessionKey) {
+    if let Some(session) = SESSIONS.lock().unwrap().get_mut(joined) {
+        // A dropped link reconnects within SESSION_TIMEOUT: do not warn again.
+        if std::mem::replace(&mut session.announced, true) {
+            return;
+        }
+    }
+    let conns = AUTHED_CONNS.lock().unwrap();
+    // The same user opening another window.
+    if conns.iter().any(|c| c.session_key.peer_id == joined.peer_id) {
+        return;
+    }
+    let name: String = joined.name.chars().take(64).collect();
+    let mut msg = Message::new();
+    msg.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "@TITLE@".to_owned(),
+        text: format!("{} ({})", name, joined.peer_id),
+        ..Default::default()
+    });
+    let Ok(bytes) = msg.write_to_bytes() else {
+        return;
+    };
+    let mut warned = std::collections::HashSet::new();
+    for conn in conns.iter() {
+        // Port forwards have no window to show the message in.
+        if conn.conn_type != AuthConnType::PortForward && warned.insert(&conn.session_key.peer_id) {
+            allow_err!(conn.sender.send(ipc::Data::RawMessage(bytes.clone())));
+        }
+    }
+}
+'''.replace("@TITLE@", JOINED_TITLE)
+JOINED_TEST = '''
+    #[test]
+    fn other_users_are_warned_once_when_someone_joins() {
+        let key = |peer_id: &str, session_id| SessionKey {
+            peer_id: peer_id.to_owned(),
+            name: format!("name-{peer_id}"),
+            session_id,
+        };
+        let connect = |conn_id, peer_id, conn_type| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: key(peer_id, conn_id as u64),
+                sender,
+                printer: false,
+            });
+            receiver
+        };
+        let mut remote = connect(-1, "joined-a", AuthConnType::Remote);
+        let mut files = connect(-2, "joined-a", AuthConnType::FileTransfer);
+        let mut tunnel = connect(-3, "joined-b", AuthConnType::PortForward);
+        let mut terminal = connect(-4, "joined-c", AuthConnType::Terminal);
+
+        let newcomer = key("joined-d", 1);
+        raii::AuthedConnID::update_or_insert_session(newcomer.clone(), None, None);
+        announce_to_other_users(&newcomer);
+        for receiver in [&mut remote, &mut terminal] {
+            let Ok(ipc::Data::RawMessage(bytes)) = receiver.try_recv() else {
+                panic!("not warned");
+            };
+            let msg = Message::parse_from_bytes(&bytes).unwrap();
+            assert_eq!(msg.message_box().text, "name-joined-d (joined-d)");
+        }
+
+        announce_to_other_users(&newcomer); // reconnects
+        announce_to_other_users(&key("joined-a", 2)); // opens another window
+        for receiver in [&mut remote, &mut files, &mut tunnel, &mut terminal] {
+            assert!(receiver.try_recv().is_err());
+        }
+        SESSIONS.lock().unwrap().remove(&newcomer);
+        AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id >= 0);
+    }
+'''
+
+
+def patch_joined_notice(env: dict) -> None:
+    """Aviso a quien ya está conectado cuando otra persona entra en el mismo equipo.
+
+    Lo envía el equipo controlado como MessageBox, que los clientes anteriores ya
+    saben mostrar: solo hace falta actualizar el equipo controlado (y el que mira,
+    para verlo traducido).
+    """
+    if JOINED_FN in CONNECTION_RS.read_text(encoding="utf-8"):
+        applied.append("Aviso de otra persona conectada  (ya aplicado)")
+        return
+    for old, new in (
+        ("    random_password: String,\n    tfa: bool,\n}\n",
+         "    random_password: String,\n    tfa: bool,\n    announced: bool,\n}\n"),
+        ("                        tfa: tfa.unwrap_or_default(),\n",
+         "                        tfa: tfa.unwrap_or_default(),\n"
+         "                        announced: false,\n"),
+        ("                        tfa: true,\n",
+         "                        tfa: true,\n                        announced: false,\n"),
+        ("        self.authed_conn_id = Some(self::raii::AuthedConnID::new(\n",
+         "        announce_to_other_users(&self.session_key());\n"
+         "        self.authed_conn_id = Some(self::raii::AuthedConnID::new(\n"),
+        ("                Some(data) = rx_from_authed.recv() => {\n                    match data {\n",
+         "                Some(data) = rx_from_authed.recv() => {\n                    match data {\n"
+         "                        ipc::Data::RawMessage(bytes) => {\n"
+         "                            allow_err!(conn.stream.send_raw(bytes).await);\n"
+         "                        }\n"),
+        ("    pub printer: bool,\n}\n", "    pub printer: bool,\n}\n" + JOINED_FN),
+        ("\n    #[test]\n    fn login_scope_latches_session_scope_across_login_retries() {\n",
+         JOINED_TEST + "\n    #[test]\n"
+         "    fn login_scope_latches_session_scope_across_login_retries() {\n"),
+    ):
+        patch(CONNECTION_RS, re.escape(old), new.replace("\\", "\\\\"),
+              "Aviso de otra persona conectada")
+    for lang, text in JOINED_LANGS.items():
+        patch(LANG_DIR / f"{lang}.rs", re.escape("    ].iter().cloned().collect();\n"),
+              f'        ("{JOINED_TITLE}", "{text}"),\n    ].iter().cloned().collect();\n',
+              f"Aviso de otra persona conectada: {lang}")
 
 
 def patch_remove_armv7_sciter(env: dict) -> None:
@@ -1176,6 +1358,8 @@ def main() -> None:
     patch_readme_cleanup(env)
     patch_windows_packaging(env)
     patch_windows_install_rename(env)
+    patch_windows_app_name_space(env)
+    patch_joined_notice(env)
     patch_linux_app_id(env)
     patch_service_recovery(env)
     patch_ci_triggers(env)

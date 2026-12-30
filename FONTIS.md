@@ -52,6 +52,12 @@ SmartScreen y macOS Gatekeeper mostrarán aviso de editor desconocido.
    activa la app y hace AXRaise de la ventana clicada: las apps Java (Abacus
    ULC) no recuperaban el foco de teclado con entrada remota (JDK-8185326).
    Se desactiva con la opción del servidor `enable-macos-focus-fix = "N"`.
+7. Windows: comillas en los comandos de `src/platform/windows.rs` y espacio
+   admitido en `validate_install_app_name`, para que el instalador `.exe`
+   funcione con "Fontis Remote".
+8. Aviso a quien ya está conectado cuando otra persona entra en el mismo equipo
+   (`announce_to_other_users` en `src/server/connection.rs`; textos en
+   `src/lang/es.rs` y `de.rs`).
 
 ## Actualizar a una nueva versión de RustDesk
 

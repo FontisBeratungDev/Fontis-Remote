@@ -303,6 +303,7 @@ struct Session {
     last_recv_time: Arc<Mutex<Instant>>,
     random_password: String,
     tfa: bool,
+    announced: bool,
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1221,6 +1222,9 @@ impl Connection<'_> {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        ipc::Data::RawMessage(bytes) => {
+                            allow_err!(conn.stream.send_raw(bytes).await);
+                        }
                         ipc::Data::Close => {
                             conn.send_before_close(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOnByOther,
@@ -2020,6 +2024,7 @@ impl Connection<'_> {
         } else {
             (0, AuthConnType::Remote)
         };
+        announce_to_other_users(&self.session_key());
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
@@ -7135,6 +7140,39 @@ pub struct AuthedConn {
     pub printer: bool,
 }
 
+/// Warns the other users connected to this device, once each, that `joined` is connecting.
+fn announce_to_other_users(joined: &SessionKey) {
+    if let Some(session) = SESSIONS.lock().unwrap().get_mut(joined) {
+        // A dropped link reconnects within SESSION_TIMEOUT: do not warn again.
+        if std::mem::replace(&mut session.announced, true) {
+            return;
+        }
+    }
+    let conns = AUTHED_CONNS.lock().unwrap();
+    // The same user opening another window.
+    if conns.iter().any(|c| c.session_key.peer_id == joined.peer_id) {
+        return;
+    }
+    let name: String = joined.name.chars().take(64).collect();
+    let mut msg = Message::new();
+    msg.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "Another user connected to this device".to_owned(),
+        text: format!("{} ({})", name, joined.peer_id),
+        ..Default::default()
+    });
+    let Ok(bytes) = msg.write_to_bytes() else {
+        return;
+    };
+    let mut warned = std::collections::HashSet::new();
+    for conn in conns.iter() {
+        // Port forwards have no window to show the message in.
+        if conn.conn_type != AuthConnType::PortForward && warned.insert(&conn.session_key.peer_id) {
+            allow_err!(conn.sender.send(ipc::Data::RawMessage(bytes.clone())));
+        }
+    }
+}
+
 mod raii {
     // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: all authorized connections
@@ -7289,6 +7327,7 @@ mod raii {
                     Session {
                         random_password: password.unwrap_or_default(),
                         tfa: tfa.unwrap_or_default(),
+                        announced: false,
                         last_recv_time: Arc::new(Mutex::new(Instant::now())),
                     },
                 );
@@ -7307,6 +7346,7 @@ mod raii {
                         last_recv_time: Arc::new(Mutex::new(Instant::now())),
                         random_password: "".to_owned(),
                         tfa: true,
+                        announced: false,
                     },
                 );
             }
@@ -7764,6 +7804,49 @@ mod test {
         assert!(!has_pending_switch_sides_uuid(&id, &uuid));
         assert!(!claim_pending_switch_sides_uuid(&id, &uuid));
         assert!(!insert_pending_switch_sides_uuid(id, uuid));
+    }
+
+    #[test]
+    fn other_users_are_warned_once_when_someone_joins() {
+        let key = |peer_id: &str, session_id| SessionKey {
+            peer_id: peer_id.to_owned(),
+            name: format!("name-{peer_id}"),
+            session_id,
+        };
+        let connect = |conn_id, peer_id, conn_type| {
+            let (sender, receiver) = mpsc::unbounded_channel();
+            AUTHED_CONNS.lock().unwrap().push(AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: key(peer_id, conn_id as u64),
+                sender,
+                printer: false,
+            });
+            receiver
+        };
+        let mut remote = connect(-1, "joined-a", AuthConnType::Remote);
+        let mut files = connect(-2, "joined-a", AuthConnType::FileTransfer);
+        let mut tunnel = connect(-3, "joined-b", AuthConnType::PortForward);
+        let mut terminal = connect(-4, "joined-c", AuthConnType::Terminal);
+
+        let newcomer = key("joined-d", 1);
+        raii::AuthedConnID::update_or_insert_session(newcomer.clone(), None, None);
+        announce_to_other_users(&newcomer);
+        for receiver in [&mut remote, &mut terminal] {
+            let Ok(ipc::Data::RawMessage(bytes)) = receiver.try_recv() else {
+                panic!("not warned");
+            };
+            let msg = Message::parse_from_bytes(&bytes).unwrap();
+            assert_eq!(msg.message_box().text, "name-joined-d (joined-d)");
+        }
+
+        announce_to_other_users(&newcomer); // reconnects
+        announce_to_other_users(&key("joined-a", 2)); // opens another window
+        for receiver in [&mut remote, &mut files, &mut tunnel, &mut terminal] {
+            assert!(receiver.try_recv().is_err());
+        }
+        SESSIONS.lock().unwrap().remove(&newcomer);
+        AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id >= 0);
     }
 
     #[test]
